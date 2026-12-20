@@ -542,7 +542,7 @@ function toIsoFromWorkflowyTimestamp(value: number | null | undefined): string |
 function tokenizeQuery(query: string): string[] {
   return query
     .toLowerCase()
-    .split(/[^a-z0-9]+/i)
+    .split(/[^\p{L}\p{N}]+/u)
     .map((word) => word.trim())
     .filter(Boolean)
     .slice(0, 12);

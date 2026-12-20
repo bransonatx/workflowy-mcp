@@ -25,8 +25,8 @@ import {
   isBrowserOriginAllowed,
   rateLimitAllows,
   recordRateLimitFailure,
+  redactKnownSecrets,
   redactSensitiveText,
-  redactSensitiveValue,
   sameOriginRedirectTarget,
 } from "../../lib/security";
 import packageJson from "../../../package.json";
@@ -528,7 +528,7 @@ async function workflowyJsonRequest(
   return {
     ok: res.ok,
     status: res.status,
-    data: redactSensitiveValue(data, configuredSecrets()),
+    data: redactKnownSecrets(data, configuredSecrets()),
   };
 }
 

@@ -9,8 +9,8 @@ import {
   isBrowserOriginAllowed,
   rateLimitAllows,
   recordRateLimitFailure,
+  redactKnownSecrets,
   redactSensitiveText,
-  redactSensitiveValue,
   sameOriginRedirectTarget,
   timingSafeStringEqual,
 } from "../app/lib/security";
@@ -104,14 +104,26 @@ describe("redactSensitiveText", () => {
     assert.match(text, /Bearer \[redacted\]/);
   });
 
-  it("redacts nested values and blocks cross-site redirects", () => {
-    const redacted = redactSensitiveValue(
-      { note: "postgres://user:pw@ep.neon.tech/db", nested: ["ok"] },
-      [],
-    ) as { note: string; nested: string[] };
+  it("redacts known secrets in nested outline values without rewriting ordinary text", () => {
+    const databaseUrl = "postgres://user:pw@ep.neon.tech/db";
+    const redacted = redactKnownSecrets(
+      {
+        note: `server database is ${databaseUrl}`,
+        nested: ["use bearer authentication", "postgres://other:pw@db.internal/app"],
+        [`key ${WORKFLOWY_KEY}`]: "ok",
+      },
+      [databaseUrl, WORKFLOWY_KEY],
+    ) as Record<string, unknown>;
 
-    assert.equal(redacted.note, "[redacted]");
-    assert.deepEqual(redacted.nested, ["ok"]);
+    assert.equal(redacted.note, "server database is [redacted]");
+    assert.deepEqual(redacted.nested, [
+      "use bearer authentication",
+      "postgres://other:pw@db.internal/app",
+    ]);
+    assert.equal(redacted["key [redacted]"], "ok");
+  });
+
+  it("blocks cross-site redirects", () => {
     assert.equal(
       sameOriginRedirectTarget("https://workflowy.com/api/v1/nodes", "/api/v1/nodes/"),
       "https://workflowy.com/api/v1/nodes/",

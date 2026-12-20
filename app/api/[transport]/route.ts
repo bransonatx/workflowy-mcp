@@ -1807,12 +1807,19 @@ async function registerWorkflowyTools(server: McpServer): Promise<void> {
             const payload = parseJsonContent(editResponse);
 
             if (isRecord(payload) && payload.success === true) {
+              // Workflowy has already applied the edit. A cache refresh failure must not
+              // turn it into a failed tool call, or the client retries and duplicates it.
               const cacheRefresh = await refreshCacheAfterEdit(
                 apiKey,
                 accountKey,
                 root,
                 operations,
-              );
+              ).catch((error: unknown) => ({
+                stale_marked: false,
+                parent_targets_refreshed: 0,
+                nodes_refreshed: 0,
+                errors: [errorMessage(error)],
+              }));
               return jsonContent({
                 ...payload,
                 cache_refresh: cacheRefresh,

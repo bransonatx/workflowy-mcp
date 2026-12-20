@@ -310,6 +310,7 @@ Authorization: Bearer YOUR_MCP_ACCESS_SECRET
 
 - Vercel Fluid compute is recommended for long-lived MCP requests.
 - The Workflowy `nodes-export` endpoint is rate limited to 1 request per minute.
+- Each Workflowy request is abandoned after 45 seconds. Set `WORKFLOWY_TIMEOUT_MS` to change that.
 - `sync_nodes` replaces the hosted cache for the configured Workflowy API key.
 - `search_nodes` will attempt a safe auto-sync when the cache is empty or stale and the export rate limit allows it.
 - Successful `edit_doc` calls trigger targeted cache refreshes for affected nodes and parent lists, then mark the full cache stale for later reconciliation.

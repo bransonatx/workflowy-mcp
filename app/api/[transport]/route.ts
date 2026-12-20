@@ -814,90 +814,140 @@ async function ensureCacheFresh(apiKey: string, accountKey: string): Promise<{
   };
 }
 
-async function buildNodePath(
+async function buildNodePaths(
   sql: SqlClient,
   accountKey: string,
-  nodeId: string,
-): Promise<string[]> {
+  nodeIds: string[],
+): Promise<Map<string, string[]>> {
+  const paths = new Map<string, string[]>();
+  if (nodeIds.length === 0) {
+    return paths;
+  }
+
   const rows = await sql`
     WITH RECURSIVE path AS (
-      SELECT id, name, parent_id, 0 AS depth
+      SELECT id AS start_id, name, parent_id, 0 AS depth
       FROM workflowy_nodes
-      WHERE account_key = ${accountKey} AND id = ${nodeId}
+      WHERE account_key = ${accountKey} AND id = ANY(${nodeIds}::text[])
 
       UNION ALL
 
-      SELECT parent.id, parent.name, parent.parent_id, path.depth + 1
+      SELECT path.start_id, parent.name, parent.parent_id, path.depth + 1
       FROM workflowy_nodes parent
       JOIN path ON path.parent_id = parent.id
       WHERE parent.account_key = ${accountKey} AND path.depth < 20
     )
-    SELECT name
+    SELECT start_id, name
     FROM path
-    ORDER BY depth DESC
+    ORDER BY start_id, depth DESC
   `;
 
-  return rows
-    .map((row) => String(row.name ?? ""))
-    .filter(Boolean);
+  for (const row of rows) {
+    const name = String(row.name ?? "");
+    if (!name) {
+      continue;
+    }
+    const startId = String(row.start_id);
+    const path = paths.get(startId);
+    if (path) {
+      path.push(name);
+    } else {
+      paths.set(startId, [name]);
+    }
+  }
+
+  return paths;
 }
 
 function formatPathString(path: string[]): string {
   return path.length > 0 ? path.join(" > ") : "";
 }
 
-async function getChildrenPreview(
+type ChildPreview = { name: string; children_count: number };
+
+async function getChildrenPreviews(
   sql: SqlClient,
   accountKey: string,
-  parentId: string,
-) {
+  parentIds: string[],
+): Promise<Map<string, ChildPreview[]>> {
+  const previews = new Map<string, ChildPreview[]>();
+  if (parentIds.length === 0) {
+    return previews;
+  }
+
   const rows = await sql`
-    SELECT name, children_count
-    FROM workflowy_nodes
-    WHERE account_key = ${accountKey} AND parent_id = ${parentId}
-    ORDER BY priority
-    LIMIT 5
+    SELECT parent_id, name, children_count
+    FROM (
+      SELECT
+        parent_id,
+        name,
+        children_count,
+        ROW_NUMBER() OVER (PARTITION BY parent_id ORDER BY priority) AS position
+      FROM workflowy_nodes
+      WHERE account_key = ${accountKey} AND parent_id = ANY(${parentIds}::text[])
+    ) ranked
+    WHERE position <= 5
+    ORDER BY parent_id, position
   `;
 
-  return rows.map((row) => ({
-    name: String(row.name ?? ""),
-    children_count: Number(row.children_count ?? 0),
-  }));
+  for (const row of rows) {
+    const parentId = String(row.parent_id);
+    const preview = {
+      name: String(row.name ?? ""),
+      children_count: Number(row.children_count ?? 0),
+    };
+    const existing = previews.get(parentId);
+    if (existing) {
+      existing.push(preview);
+    } else {
+      previews.set(parentId, [preview]);
+    }
+  }
+
+  return previews;
 }
 
+// Two queries for the whole page of results, instead of up to two per result.
 async function formatSearchResults(
   sql: SqlClient,
   accountKey: string,
   rows: CachedNodeRow[],
 ) {
-  return Promise.all(
-    rows.map(async (row) => {
-      const path = await buildNodePath(sql, accountKey, row.id);
-      const childrenPreview =
-        row.children_count > 0
-          ? await getChildrenPreview(sql, accountKey, row.id)
-          : [];
+  const [paths, previews] = await Promise.all([
+    buildNodePaths(
+      sql,
+      accountKey,
+      rows.map((row) => row.id),
+    ),
+    getChildrenPreviews(
+      sql,
+      accountKey,
+      rows.filter((row) => row.children_count > 0).map((row) => row.id),
+    ),
+  ]);
 
-      return {
-        id: row.id,
-        name: row.name,
-        note: row.note || null,
-        parent_id: row.parent_id || null,
-        completed: Boolean(row.completed),
-        children_count: Number(row.children_count ?? 0),
-        children_preview: childrenPreview,
-        path,
-        path_display: formatPathString(path),
-        relevance_score:
-          typeof row.relevance_score === "number"
-            ? Math.round(row.relevance_score * 100) / 100
-            : null,
-        created_at: row.created_at || null,
-        modified_at: row.updated_at || null,
-        completed_at: row.completed_at || null,
-      };
-    }),
-  );
+  return rows.map((row) => {
+    const path = paths.get(row.id) ?? [];
+
+    return {
+      id: row.id,
+      name: row.name,
+      note: row.note || null,
+      parent_id: row.parent_id || null,
+      completed: Boolean(row.completed),
+      children_count: Number(row.children_count ?? 0),
+      children_preview: previews.get(row.id) ?? [],
+      path,
+      path_display: formatPathString(path),
+      relevance_score:
+        typeof row.relevance_score === "number"
+          ? Math.round(row.relevance_score * 100) / 100
+          : null,
+      created_at: row.created_at || null,
+      modified_at: row.updated_at || null,
+      completed_at: row.completed_at || null,
+    };
+  });
 }
 
 async function searchCachedNodes({

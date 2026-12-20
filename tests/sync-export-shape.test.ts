@@ -24,6 +24,7 @@ before(() => {
 
     if (url.hostname.endsWith("neon.tech")) {
       const body = JSON.parse(String(init.body ?? "{}")) as {
+        query?: string;
         queries?: Array<{ query: string }>;
       };
       if (Array.isArray(body.queries)) {
@@ -32,6 +33,18 @@ before(() => {
         }
         return new Response(
           JSON.stringify({ results: body.queries.map(emptyQueryResult) }),
+          { status: 200 },
+        );
+      }
+      // A write that asks for its row back gets one, as Postgres would return.
+      if (/RETURNING value/.test(body.query ?? "")) {
+        return new Response(
+          JSON.stringify({
+            command: "INSERT",
+            rowCount: 1,
+            fields: [{ name: "value", dataTypeID: 25 }],
+            rows: [["written"]],
+          }),
           { status: 200 },
         );
       }

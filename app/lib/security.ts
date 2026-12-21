@@ -87,6 +87,42 @@ export function redactSensitiveValue(value: unknown, secrets: readonly string[] 
   return value;
 }
 
+/**
+ * Returns null as soon as the body passes maxBytes. A missing Content-Length
+ * (chunked upload) would otherwise let the whole body be buffered.
+ */
+export async function readRequestTextWithinLimit(
+  request: Request,
+  maxBytes: number,
+): Promise<string | null> {
+  const declaredLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    return null;
+  }
+
+  const reader = request.body?.getReader();
+  if (!reader) {
+    return "";
+  }
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+
+  return Buffer.concat(chunks).toString("utf8");
+}
+
 export function sameOriginRedirectTarget(currentUrl: string, location: string): string | null {
   try {
     const current = new URL(currentUrl);

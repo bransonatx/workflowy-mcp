@@ -614,7 +614,7 @@ async function setSyncMeta(
 }
 
 async function getCacheStatus(sql: SqlClient, accountKey: string) {
-  const [countRows, lastSync, syncInProgress] = await Promise.all([
+  const [countRows, lastSync, syncInProgress, invalidatedAt] = await Promise.all([
     sql`
       SELECT COUNT(*)::int AS count
       FROM workflowy_nodes
@@ -622,12 +622,17 @@ async function getCacheStatus(sql: SqlClient, accountKey: string) {
     `,
     getSyncMeta(sql, accountKey, "last_full_sync"),
     getSyncMeta(sql, accountKey, "sync_in_progress"),
+    getSyncMeta(sql, accountKey, "cache_invalidated_at"),
   ]);
 
   const nodeCount = Number(countRows[0]?.count ?? 0);
   const lastSyncedAt = lastSync ?? "never";
   const lastSyncTime = lastSync ? new Date(lastSync).getTime() : 0;
-  const cacheIsStale = !lastSyncTime || Date.now() - lastSyncTime > CACHE_STALE_MS;
+  const invalidatedTime = invalidatedAt ? new Date(invalidatedAt).getTime() : 0;
+  const cacheIsStale =
+    !lastSyncTime ||
+    Date.now() - lastSyncTime > CACHE_STALE_MS ||
+    invalidatedTime >= lastSyncTime;
 
   return {
     node_count: nodeCount,
@@ -637,9 +642,10 @@ async function getCacheStatus(sql: SqlClient, accountKey: string) {
   };
 }
 
+// A separate stamp instead of backdating last_full_sync: a full sync that is
+// already downloading would overwrite last_full_sync and hide this edit.
 async function markCacheStale(sql: SqlClient, accountKey: string): Promise<void> {
-  const staleTimestamp = new Date(Date.now() - CACHE_STALE_MS - 1000).toISOString();
-  await setSyncMeta(sql, accountKey, "last_full_sync", staleTimestamp);
+  await setSyncMeta(sql, accountKey, "cache_invalidated_at", new Date().toISOString());
 }
 
 async function fetchNodesExport(apiKey: string): Promise<WorkflowyExportResponse> {
@@ -818,13 +824,14 @@ async function performFullSync(apiKey: string, accountKey: string): Promise<{
 
   try {
     const exportData = await fetchNodesExport(apiKey);
-    const syncedAt = new Date().toISOString();
-    await replaceNodesCache(sql, accountKey, exportData.nodes, syncedAt);
+    // Stamped with the request time: edits made while the export downloads
+    // may be missing from it, and must still count as newer than the cache.
+    await replaceNodesCache(sql, accountKey, exportData.nodes, startedAt);
 
     return {
       success: true,
       nodes_synced: exportData.nodes.length,
-      synced_at: syncedAt,
+      synced_at: startedAt,
       cache_status: await getCacheStatus(sql, accountKey),
     };
   } catch (error) {

@@ -51,10 +51,7 @@ export function decideMcpAuth(input: {
   };
 }
 
-export function redactSensitiveText(
-  value: string,
-  secrets: readonly string[] = [],
-): string {
+function replaceKnownSecrets(value: string, secrets: readonly string[]): string {
   let output = value;
   const unique = [...new Set(secrets.filter((secret) => secret.length >= 8))];
   unique.sort((left, right) => right.length - left.length);
@@ -65,22 +62,32 @@ export function redactSensitiveText(
     }
   }
 
-  return output
+  return output;
+}
+
+export function redactSensitiveText(
+  value: string,
+  secrets: readonly string[] = [],
+): string {
+  return replaceKnownSecrets(value, secrets)
     .replace(/postgres(?:ql)?:\/\/[^\s'")]+/gi, "[redacted]")
     .replace(/Bearer\s+[A-Za-z0-9._~+/=:-]{8,}/gi, "Bearer [redacted]");
 }
 
-export function redactSensitiveValue(value: unknown, secrets: readonly string[] = []): unknown {
+// For Workflowy outline content. Removes only this server's own secret values.
+// The pattern rules in redactSensitiveText rewrite ordinary notes such as
+// "bearer authentication", so they are kept for errors and logs only.
+export function redactKnownSecrets(value: unknown, secrets: readonly string[] = []): unknown {
   if (typeof value === "string") {
-    return redactSensitiveText(value, secrets);
+    return replaceKnownSecrets(value, secrets);
   }
   if (Array.isArray(value)) {
-    return value.map((item) => redactSensitiveValue(item, secrets));
+    return value.map((item) => redactKnownSecrets(item, secrets));
   }
   if (typeof value === "object" && value !== null) {
     const redacted: Record<string, unknown> = {};
     for (const [key, child] of Object.entries(value)) {
-      redacted[redactSensitiveText(key, secrets)] = redactSensitiveValue(child, secrets);
+      redacted[replaceKnownSecrets(key, secrets)] = redactKnownSecrets(child, secrets);
     }
     return redacted;
   }

@@ -23,6 +23,14 @@ function result(fields: string[], rows: unknown[][], command = "SELECT") {
 }
 
 function runQuery(query: string, params: unknown[]) {
+  if (/'last_export_called_at'[\s\S]*RETURNING value/.test(query)) {
+    const previous = meta.get("last_export_called_at");
+    if (previous && Date.now() - new Date(previous).getTime() < 60_000) {
+      return result(["value"], [], "INSERT");
+    }
+    meta.set("last_export_called_at", String(params[1]));
+    return result(["value"], [[String(params[1])]], "INSERT");
+  }
   if (/INSERT INTO workflowy_sync_meta/.test(query)) {
     meta.set(String(params[1]), String(params[2]));
     return result([], [], "INSERT");

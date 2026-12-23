@@ -629,8 +629,10 @@ async function fetchNodesExport(apiKey: string): Promise<WorkflowyExportResponse
     throw new Error(`Workflowy export failed with HTTP ${result.status}`);
   }
 
+  // The caller replaces the whole cache with this result, so a body without a
+  // nodes array must fail instead of being read as an empty outline.
   if (!isRecord(result.data) || !Array.isArray(result.data.nodes)) {
-    return { nodes: [] };
+    throw new Error("Workflowy export returned an unexpected response");
   }
 
   return { nodes: result.data.nodes as WorkflowyExportNode[] };

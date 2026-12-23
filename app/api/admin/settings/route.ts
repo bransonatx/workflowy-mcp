@@ -45,7 +45,12 @@ async function getDb(): Promise<SqlClient> {
     `;
 
     return sql;
-  })();
+  })().catch((error: unknown) => {
+    // A failed setup must not be memoized, or one transient Neon error
+    // breaks every later request on this instance.
+    dbPromise = undefined;
+    throw error;
+  });
 
   return dbPromise;
 }

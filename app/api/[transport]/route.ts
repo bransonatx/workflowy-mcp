@@ -792,10 +792,29 @@ async function performFullSync(apiKey: string, accountKey: string): Promise<{
     }
   }
 
+  // The checks above read state and act on it later, so two requests that
+  // arrive together both pass them. This conditional upsert is the real gate:
+  // Postgres lets only one caller take the export slot per rate limit window.
   const startedAt = new Date().toISOString();
+  const claimed = await sql`
+    INSERT INTO workflowy_sync_meta (account_key, key, value, updated_at)
+    VALUES (${accountKey}, 'last_export_called_at', ${startedAt}, NOW())
+    ON CONFLICT (account_key, key)
+    DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+    WHERE workflowy_sync_meta.updated_at
+      <= NOW() - (${EXPORT_RATE_LIMIT_MS}::int * INTERVAL '1 millisecond')
+    RETURNING value
+  `;
+  if (claimed.length === 0) {
+    return {
+      success: false,
+      error: "Sync already in progress.",
+      cache_status: await getCacheStatus(sql, accountKey),
+    };
+  }
+
   await setSyncMeta(sql, accountKey, "sync_in_progress", "true");
   await setSyncMeta(sql, accountKey, "sync_started_at", startedAt);
-  await setSyncMeta(sql, accountKey, "last_export_called_at", startedAt);
 
   try {
     const exportData = await fetchNodesExport(apiKey);

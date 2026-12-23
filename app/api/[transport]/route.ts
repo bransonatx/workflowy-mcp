@@ -1348,7 +1348,8 @@ async function syncNodeChildren(
   }
 
   // Cached children of this parent that Workflowy no longer lists, and
-  // everything beneath them.
+  // everything beneath them. UNION, as in deleteNodeFromCache, so a parent
+  // cycle in a stale cache cannot make the walk run forever.
   queries.push(sql`
     WITH RECURSIVE descendants AS (
       SELECT id
@@ -1357,7 +1358,7 @@ async function syncNodeChildren(
         AND parent_id IS NOT DISTINCT FROM ${parentId}::text
         AND id <> ALL(${[...children.keys()]}::text[])
 
-      UNION ALL
+      UNION
 
       SELECT child.id
       FROM workflowy_nodes child

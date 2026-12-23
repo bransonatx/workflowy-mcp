@@ -1256,80 +1256,119 @@ async function syncNodeChildren(
   }
 
   const nodes = result.data.nodes as WorkflowyExportNode[];
-  const existingRows =
-    parentId === null
-      ? await sql`
-          SELECT id
-          FROM workflowy_nodes
-          WHERE account_key = ${accountKey} AND parent_id IS NULL
-        `
-      : await sql`
-          SELECT id
-          FROM workflowy_nodes
-          WHERE account_key = ${accountKey} AND parent_id = ${parentId}
-        `;
-  const existingIds = new Set(existingRows.map((row) => String(row.id)));
-  const seenIds = new Set<string>();
-
+  // Keyed by id so a node listed twice keeps its last entry, as it did when
+  // each node was upserted in turn.
+  const children = new Map<string, Record<string, unknown>>();
   for (const node of nodes) {
     if (!node.id) {
       continue;
     }
 
-    seenIds.add(node.id);
-    await sql`
-      INSERT INTO workflowy_nodes (
-        account_key,
-        id,
-        name,
-        note,
-        parent_id,
-        completed,
-        children_count,
-        priority,
-        created_at,
-        updated_at,
-        completed_at
-      )
-      VALUES (
-        ${accountKey},
-        ${node.id},
-        ${node.name ?? ""},
-        ${node.note ?? null},
-        ${parentId},
-        ${Boolean(node.completed || node.completedAt)},
-        0,
-        ${node.priority ?? 0},
-        ${toIsoFromWorkflowyTimestamp(node.createdAt)},
-        ${toIsoFromWorkflowyTimestamp(node.modifiedAt)},
-        ${toIsoFromWorkflowyTimestamp(node.completedAt)}
-      )
-      ON CONFLICT (account_key, id)
-      DO UPDATE SET
-        name = EXCLUDED.name,
-        note = EXCLUDED.note,
-        parent_id = EXCLUDED.parent_id,
-        completed = EXCLUDED.completed,
-        priority = EXCLUDED.priority,
-        created_at = EXCLUDED.created_at,
-        updated_at = EXCLUDED.updated_at,
-        completed_at = EXCLUDED.completed_at
-    `;
+    children.set(node.id, {
+      id: node.id,
+      name: node.name ?? "",
+      note: node.note ?? null,
+      completed: Boolean(node.completed || node.completedAt),
+      priority: node.priority ?? 0,
+      created_at: toIsoFromWorkflowyTimestamp(node.createdAt),
+      updated_at: toIsoFromWorkflowyTimestamp(node.modifiedAt),
+      completed_at: toIsoFromWorkflowyTimestamp(node.completedAt),
+    });
   }
 
-  for (const existingId of existingIds) {
-    if (!seenIds.has(existingId)) {
-      await deleteNodeFromCache(sql, accountKey, existingId);
-    }
+  // One transaction, so one request to Neon however many children there are.
+  const rows = [...children.values()];
+  const queries = [];
+  for (let index = 0; index < rows.length; index += INSERT_CHUNK_SIZE) {
+    queries.push(
+      sql(
+        `
+          INSERT INTO workflowy_nodes (
+            account_key,
+            id,
+            name,
+            note,
+            parent_id,
+            completed,
+            children_count,
+            priority,
+            created_at,
+            updated_at,
+            completed_at
+          )
+          SELECT
+            $1::text,
+            id,
+            name,
+            note,
+            $2::text,
+            completed,
+            0,
+            priority,
+            created_at,
+            updated_at,
+            completed_at
+          FROM jsonb_to_recordset($3::jsonb) AS node(
+            id TEXT,
+            name TEXT,
+            note TEXT,
+            completed BOOLEAN,
+            priority INTEGER,
+            created_at TIMESTAMPTZ,
+            updated_at TIMESTAMPTZ,
+            completed_at TIMESTAMPTZ
+          )
+          ON CONFLICT (account_key, id)
+          DO UPDATE SET
+            name = EXCLUDED.name,
+            note = EXCLUDED.note,
+            parent_id = EXCLUDED.parent_id,
+            completed = EXCLUDED.completed,
+            priority = EXCLUDED.priority,
+            created_at = EXCLUDED.created_at,
+            updated_at = EXCLUDED.updated_at,
+            completed_at = EXCLUDED.completed_at
+        `,
+        [
+          accountKey,
+          parentId,
+          JSON.stringify(rows.slice(index, index + INSERT_CHUNK_SIZE)),
+        ],
+      ),
+    );
   }
+
+  // Cached children of this parent that Workflowy no longer lists, and
+  // everything beneath them.
+  queries.push(sql`
+    WITH RECURSIVE descendants AS (
+      SELECT id
+      FROM workflowy_nodes
+      WHERE account_key = ${accountKey}
+        AND parent_id IS NOT DISTINCT FROM ${parentId}::text
+        AND id <> ALL(${[...children.keys()]}::text[])
+
+      UNION ALL
+
+      SELECT child.id
+      FROM workflowy_nodes child
+      JOIN descendants ON child.parent_id = descendants.id
+      WHERE child.account_key = ${accountKey}
+    )
+    DELETE FROM workflowy_nodes
+    WHERE account_key = ${accountKey}
+      AND id IN (SELECT id FROM descendants)
+  `);
 
   if (parentId && isConcreteNodeId(parentId)) {
-    await sql`
+    queries.push(sql`
       UPDATE workflowy_nodes
       SET children_count = ${nodes.length}
       WHERE account_key = ${accountKey} AND id = ${parentId}
-    `;
+    `);
   }
+
+  await sql.transaction(queries);
 
   return { success: true, nodes_synced: nodes.length };
 }

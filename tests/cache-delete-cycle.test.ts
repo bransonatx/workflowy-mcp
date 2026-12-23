@@ -10,6 +10,9 @@ const realFetch = globalThis.fetch;
 
 let cache = new Map<string, string | null>();
 let recursiveDeletes = 0;
+let listedChildren: string[] | null = null;
+
+const STATEMENT_TIMEOUT = "canceling statement due to statement timeout";
 
 function rows(fields: string[], values: unknown[][]) {
   return {
@@ -23,11 +26,11 @@ function rows(fields: string[], values: unknown[][]) {
 // Evaluates the recursive descendant walk the way Postgres does: UNION ALL
 // keeps every row it produces, so a parent cycle feeds itself forever and
 // Postgres only stops when the statement is cancelled.
-function evaluateRecursiveDelete(query: string, startId: string) {
+function evaluateRecursiveDelete(query: string, seeds: string[]): string | null {
   recursiveDeletes += 1;
   const keepDuplicates = /UNION ALL/.test(query);
-  const found = new Set<string>([startId]);
-  let working = cache.has(startId) ? [startId] : [];
+  let working = seeds.filter((id) => cache.has(id));
+  const found = new Set<string>(working);
   let produced = working.length;
 
   while (working.length > 0) {
@@ -42,10 +45,7 @@ function evaluateRecursiveDelete(query: string, startId: string) {
     }
     produced += next.length;
     if (produced > 10_000) {
-      return new Response(
-        JSON.stringify({ message: "canceling statement due to statement timeout" }),
-        { status: 400 },
-      );
+      return STATEMENT_TIMEOUT;
     }
     working = next;
   }
@@ -53,7 +53,21 @@ function evaluateRecursiveDelete(query: string, startId: string) {
   for (const id of found) {
     cache.delete(id);
   }
-  return new Response(JSON.stringify({ ...rows([], []), command: "DELETE" }), { status: 200 });
+  return null;
+}
+
+function staleChildSeeds(params: unknown[]): string[] {
+  const parentId = params[1] === null ? null : String(params[1]);
+  const listed = new Set((params[2] as string[] | undefined) ?? []);
+  return [...cache].filter(([id, parent]) => parent === parentId && !listed.has(id)).map(([id]) => id);
+}
+
+function runQuery(query: string, params: unknown[]): string | null {
+  if (/WITH RECURSIVE descendants/.test(query)) {
+    const seeds = /id <> ALL/.test(query) ? staleChildSeeds(params) : [String(params[1])];
+    return evaluateRecursiveDelete(query, seeds);
+  }
+  return null;
 }
 
 before(() => {
@@ -70,12 +84,28 @@ before(() => {
       const body = JSON.parse(String(init.body ?? "{}")) as {
         query?: string;
         params?: unknown[];
+        queries?: Array<{ query: string; params?: unknown[] }>;
       };
       const query = body.query ?? "";
       const params = body.params ?? [];
 
+      if (Array.isArray(body.queries)) {
+        for (const item of body.queries) {
+          const error = runQuery(item.query, item.params ?? []);
+          if (error) {
+            return new Response(JSON.stringify({ message: error }), { status: 400 });
+          }
+        }
+        return new Response(
+          JSON.stringify({ results: body.queries.map(() => rows([], [])) }),
+          { status: 200 },
+        );
+      }
       if (/WITH RECURSIVE descendants/.test(query)) {
-        return evaluateRecursiveDelete(query, String(params[1]));
+        const error = runQuery(query, params);
+        return error
+          ? new Response(JSON.stringify({ message: error }), { status: 400 })
+          : new Response(JSON.stringify({ ...rows([], []), command: "DELETE" }), { status: 200 });
       }
       if (/SELECT parent_id\s+FROM workflowy_nodes/.test(query)) {
         const id = String(params[1]);
@@ -91,7 +121,13 @@ before(() => {
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
     if (url.pathname === "/api/v1/nodes") {
-      return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+      if (!listedChildren) {
+        return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+      }
+      return new Response(
+        JSON.stringify({ nodes: listedChildren.map((id) => ({ id, name: id })) }),
+        { status: 200 },
+      );
     }
     return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
   }) as typeof fetch;
@@ -99,6 +135,7 @@ before(() => {
 
 beforeEach(() => {
   recursiveDeletes = 0;
+  listedChildren = null;
   clearAllRateLimits();
 });
 
@@ -157,6 +194,21 @@ describe("edit_doc cache delete", () => {
     assert.equal(recursiveDeletes, 1);
     assert.equal(result.isError, false, result.payload.message);
     assert.equal(result.payload.success, true);
+    assert.deepEqual([...cache.keys()], [NODE_C]);
+  });
+
+  it("finishes when a parent's children refresh drops a child caught in a cycle", async () => {
+    cache = new Map([
+      [NODE_A, NODE_B],
+      [NODE_B, NODE_A],
+      [NODE_C, null],
+    ]);
+    listedChildren = [];
+
+    const result = await deleteNode(NODE_A);
+
+    assert.equal(result.payload.success, true);
+    assert.deepEqual(result.payload.cache_refresh?.errors, []);
     assert.deepEqual([...cache.keys()], [NODE_C]);
   });
 

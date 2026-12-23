@@ -1122,13 +1122,15 @@ async function deleteNodeFromCache(
   accountKey: string,
   nodeId: string,
 ): Promise<void> {
+  // A stale cache can hold a parent cycle. UNION drops rows the walk has
+  // already found, so the recursion ends; keeping duplicates never would.
   await sql`
     WITH RECURSIVE descendants AS (
       SELECT id
       FROM workflowy_nodes
       WHERE account_key = ${accountKey} AND id = ${nodeId}
 
-      UNION ALL
+      UNION
 
       SELECT child.id
       FROM workflowy_nodes child

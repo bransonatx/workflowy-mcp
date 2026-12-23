@@ -87,7 +87,9 @@ function readSessionPayload(token: string, secret: string): SessionPayload | nul
 export function isAdminAuthenticated(request: NextRequest): boolean {
   const adminSecret = getAdminSecret();
   const token = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
-  if (!adminSecret || !token) {
+  // Login refuses a short secret. Sessions must too, or a guessable secret
+  // lets anyone sign their own cookie without ever logging in.
+  if (adminSecret.length < MIN_SECRET_LENGTH || !token) {
     return false;
   }
   return Boolean(readSessionPayload(token, adminSecret));

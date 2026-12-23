@@ -154,7 +154,20 @@ export function adminMutationAllowed(request: Request): boolean {
   });
 }
 
-export function clientRateLimitKey(request: Request, bucket: string): string {
+// Address headers are whatever the client sent unless a proxy in front
+// overwrites them. Vercel does. Anywhere else the operator has to say so.
+function proxyHeadersTrusted(): boolean {
+  return Boolean(process.env.VERCEL) || process.env.TRUST_PROXY_HEADERS === "1";
+}
+
+// Returns null when the client cannot be told apart from anyone else. Such
+// requests are not rate limited: a shared bucket would let any stranger lock
+// out the owner by failing on purpose.
+export function clientRateLimitKey(request: Request, bucket: string): string | null {
+  if (!proxyHeadersTrusted()) {
+    return null;
+  }
+
   const realIp = request.headers.get("x-real-ip")?.split(",")[0]?.trim();
   const forwarded = request.headers.get("x-forwarded-for");
   const forwardedIp = forwarded
@@ -162,7 +175,8 @@ export function clientRateLimitKey(request: Request, bucket: string): string {
     .map((part) => part.trim())
     .filter(Boolean)
     .at(-1);
-  return `${bucket}:${realIp || forwardedIp || "unknown"}`;
+  const address = realIp || forwardedIp;
+  return address ? `${bucket}:${address}` : null;
 }
 
 function pruneRateLimits(now: number): void {
@@ -181,7 +195,10 @@ function pruneRateLimits(now: number): void {
   }
 }
 
-export function rateLimitAllows(key: string, limit: number, windowMs: number): boolean {
+export function rateLimitAllows(key: string | null, limit: number, windowMs: number): boolean {
+  if (!key) {
+    return true;
+  }
   const now = Date.now();
   pruneRateLimits(now);
   const entry = RATE_LIMIT_BUCKETS.get(key);
@@ -191,7 +208,10 @@ export function rateLimitAllows(key: string, limit: number, windowMs: number): b
   return entry.count < limit;
 }
 
-export function recordRateLimitFailure(key: string, windowMs: number): void {
+export function recordRateLimitFailure(key: string | null, windowMs: number): void {
+  if (!key) {
+    return;
+  }
   const now = Date.now();
   pruneRateLimits(now);
   const entry = RATE_LIMIT_BUCKETS.get(key);
@@ -202,8 +222,10 @@ export function recordRateLimitFailure(key: string, windowMs: number): void {
   entry.count += 1;
 }
 
-export function clearRateLimit(key: string): void {
-  RATE_LIMIT_BUCKETS.delete(key);
+export function clearRateLimit(key: string | null): void {
+  if (key) {
+    RATE_LIMIT_BUCKETS.delete(key);
+  }
 }
 
 export function clearAllRateLimits(): void {

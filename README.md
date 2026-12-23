@@ -115,6 +115,14 @@ ALLOWED_ORIGINS=https://claude.ai
 
 If `ALLOWED_ORIGINS` is unset, browser and non-browser requests are allowed and the CORS header is `*`. If it is set, browser-originated requests must match one of the comma-separated origins. The server does not copy an arbitrary `Origin` header back to the client.
 
+Failed login and MCP auth attempts are rate limited per client address. On Vercel that works with no setup. Anywhere else, set this only if a reverse proxy you control overwrites `X-Real-IP` on every request:
+
+```text
+TRUST_PROXY_HEADERS=1
+```
+
+Without it the server ignores address headers, because a client can send any value it likes, and does not rate limit.
+
 6. Deploy the project.
 
 7. Open your deployed app:

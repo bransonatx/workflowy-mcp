@@ -179,7 +179,9 @@ describe("rate limits", () => {
         "x-forwarded-for": "1.1.1.1, 2.2.2.2",
       },
     });
+    process.env.VERCEL = "1";
     const key = clientRateLimitKey(request, "mcp");
+    delete process.env.VERCEL;
     assert.equal(key, "mcp:203.0.113.8");
     assert.equal(rateLimitAllows(key, 2, 60_000), true);
     recordRateLimitFailure(key, 60_000);

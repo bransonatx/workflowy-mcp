@@ -2057,9 +2057,15 @@ async function registerWorkflowyTools(server: McpServer): Promise<void> {
       });
     }
 
+    // The wrapped tools/list and initialize handlers above load settings when a
+    // client asks for them. Loading them here as well ran on every request, so
+    // each ping and tool call paid for three queries and a Workflowy read.
+    // Only fall back to loading up front if a handler could not be wrapped.
     const envApiKey = getWorkflowyApiKey();
-    if (envApiKey) {
+    if (envApiKey && !originalListToolsHandler) {
       await refreshRegisteredToolDescriptions(registeredTools, envApiKey).catch(() => undefined);
+    }
+    if (envApiKey && !originalInitializeHandler) {
       await buildServerInstructions(envApiKey)
         .then((instructions) => updateServerInstructions(protocolServer, instructions))
         .catch(() => undefined);

@@ -43,6 +43,9 @@ export const maxDuration = 60;
 const MCP_AUTH_WINDOW_MS = 15 * 60 * 1000;
 const MCP_AUTH_FAILURE_LIMIT = 30;
 const MAX_WORKFLOWY_RESPONSE_BYTES = 32 * 1024 * 1024;
+// Below the 60 second function limit, so a stalled Workflowy call fails with a
+// clear error instead of the platform killing the request.
+const DEFAULT_WORKFLOWY_TIMEOUT_MS = 45 * 1000;
 
 const WORKFLOWY_API_BASE = "https://workflowy.com";
 const LLM_DOC_API_BASE = "https://beta.workflowy.com";
@@ -483,6 +486,13 @@ async function readLimitedText(response: Response, maxBytes: number): Promise<st
   return new TextDecoder().decode(body);
 }
 
+function workflowyTimeoutMs(): number {
+  const configured = Number(process.env.WORKFLOWY_TIMEOUT_MS);
+  return Number.isFinite(configured) && configured > 0
+    ? configured
+    : DEFAULT_WORKFLOWY_TIMEOUT_MS;
+}
+
 async function workflowyFetch(url: string, init: RequestInit): Promise<Response> {
   const target = new URL(url);
   const first = await fetch(target, {
@@ -513,16 +523,30 @@ async function workflowyJsonRequest(
   url: string,
   init: RequestInit,
 ): Promise<{ ok: boolean; status: number; data: unknown }> {
-  const res = await workflowyFetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-      ...(init.headers ?? {}),
-    },
-  });
+  const timeoutMs = workflowyTimeoutMs();
+  let res: Response;
+  let text: string;
+  try {
+    // One deadline covers the request, a same-site redirect, and the body read.
+    res = await workflowyFetch(url, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        ...(init.headers ?? {}),
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    text = await readLimitedText(res, MAX_WORKFLOWY_RESPONSE_BYTES);
+  } catch (error) {
+    if (error instanceof Error && error.name === "TimeoutError") {
+      throw new Error(
+        `Workflowy did not respond within ${Math.ceil(timeoutMs / 1000)} seconds. If this was an edit, it may still have been applied.`,
+      );
+    }
+    throw error;
+  }
 
-  const text = await readLimitedText(res, MAX_WORKFLOWY_RESPONSE_BYTES);
   let data: unknown;
   try {
     data = text ? JSON.parse(text) : null;
